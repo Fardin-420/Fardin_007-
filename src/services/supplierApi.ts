@@ -993,7 +993,13 @@ export async function placeSupplierOrder(args: {
   localOrderId: number;
   requestId?: string;
 }): Promise<SupplierOrderResult> {
-  const requestId = args.requestId ?? `ord_${args.localOrderId}_${Date.now()}`;
+  // Deterministic per local order, NOT per call: the supplier treats
+  // Idempotency-Key as "same purchase" and returns the original order
+  // instead of charging again. A Date.now() suffix made every retry a
+  // fresh key, so a repeated attempt at one order would have been billed
+  // twice. Qty is included so changing it is correctly a new purchase.
+  const requestId =
+    args.requestId ?? `ord_${args.localOrderId}_l${args.link.id}_q${args.qty}`;
   const vars = {
     api_key: args.source.api_key.trim(),
     supplier_product_id: args.link.supplier_product_id,
