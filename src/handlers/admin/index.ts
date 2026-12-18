@@ -153,6 +153,9 @@ import {
   addProductDeliveryFile,
   getProductMedia,
   setProductMedia,
+  listCoupons,
+  saveCoupon,
+  deleteCoupon,
 } from '../../services/settings.js';
 import {
   FORMAT_ENTITY_TYPES,
@@ -304,6 +307,8 @@ function rootMenu(): InlineKeyboard {
     .row()
     .text('🔌 API', 'adm:api')
     .text('💸 Promos', 'adm:promo')
+    .row()
+    .text('🎟 Discount Codes', 'adm:coupons')
     .row()
     .text('🎁 Gift Codes', 'adm:gift')
     .row()
@@ -3293,6 +3298,72 @@ adminBot.callbackQuery(/^adm:prod:media:clr:(cover|demo):(\d+):(\d+)$/, async (c
   ctx.session.adminFlow = undefined;
   await ctx.answerCallbackQuery({ text: `${kind === 'cover' ? 'Cover' : 'Demo'} removed.` });
   await showProductEditor(ctx, productId, Number(ctx.match[3]));
+});
+
+
+// ---- Discount codes --------------------------------------------------
+// A code the buyer types at checkout. Created from one line so a launch
+// code takes seconds: CODE 20% / CODE 5 / CODE 20% max=100 min=10 exp=2027-01-31
+async function showCoupons(ctx: AppCtx): Promise<void> {
+  const coupons = listCoupons();
+  const kb = new InlineKeyboard()
+    .text('➕ New Code', 'adm:coupon:add')
+    .row()
+    .text('⬅️ Back', 'adm:root');
+  const lines = ['🎟 *Discount Codes*', ''];
+  if (coupons.length === 0) {
+    lines.push('_No codes yet._');
+  } else {
+    for (const c of coupons) {
+      const off = c.percent_off ? `${c.percent_off}% off` : `$${c.amount_off} off`;
+      const uses =
+        typeof c.max_uses === 'number' ? `${c.used ?? 0}/${c.max_uses} used` : `${c.used ?? 0} used`;
+      const exp = c.expires_at ? ` · until ${c.expires_at.slice(0, 10)}` : '';
+      const min = typeof c.min_total === 'number' ? ` · min $${c.min_total}` : '';
+      const off2 = c.active === false ? ' · OFF' : '';
+      lines.push(`\`${escapeMd(c.code)}\` — ${off} · ${uses}${min}${exp}${off2}`);
+      kb.text(`🗑 ${c.code}`, `adm:coupon:del:${encodeURIComponent(c.code)}`).row();
+    }
+  }
+  const text = lines.join('\n');
+  try {
+    await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb });
+  } catch {
+    await ctx.reply(text, { parse_mode: 'Markdown', reply_markup: kb });
+  }
+}
+
+adminBot.callbackQuery('adm:coupons', async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await showCoupons(ctx);
+});
+
+adminBot.callbackQuery('adm:coupon:add', async (ctx) => {
+  ctx.session.adminFlow = { type: 'add_coupon' };
+  await ctx.answerCallbackQuery();
+  await ctx.reply(
+    [
+      '🎟 *New discount code*',
+      '',
+      'Send it on one line:',
+      '`LAUNCH20 20%`',
+      '`SAVE5 5`',
+      '`LAUNCH20 20% max=100 min=10 exp=2027-01-31`',
+      '',
+      'First word is the code, second is the discount (`20%` or `5` dollars).',
+      '`max=` total redemptions · `min=` smallest order · `exp=` last day.',
+      '',
+      'Send /cancel to abort.',
+    ].join('\n'),
+    { parse_mode: 'Markdown' },
+  );
+});
+
+adminBot.callbackQuery(/^adm:coupon:del:(.+)$/, async (ctx) => {
+  const code = decodeURIComponent(ctx.match[1] ?? "");
+  await deleteCoupon(code, ctx.from!.id);
+  await ctx.answerCallbackQuery({ text: `${code} deleted.` });
+  await showCoupons(ctx);
 });
 
 const CATEGORY_CE_MARKER_RX = /\{\{ce:([^|}\n]+)\|([^}\n]+)\}\}/;
@@ -10309,6 +10380,53 @@ adminBot.on('message:text', async (ctx, next) => {
       return;
     }
 
+    if (flow.type === 'add_coupon') {
+      // CODE 20% [max=100] [min=10] [exp=2027-01-31]
+      const parts = text.trim().split(/\s+/);
+      const code = (parts[0] ?? '').toUpperCase();
+      const amount = parts[1] ?? '';
+      const valid = /^[A-Z0-9_-]{2,24}$/.test(code) && /^\d+(\.\d+)?%?$/.test(amount);
+      if (!valid) {
+        await ctx.reply(
+          'Send it as `CODE 20%` or `CODE 5`, then any of `max=` `min=` `exp=`.',
+          { parse_mode: 'Markdown' },
+        );
+        return;
+      }
+      const opt = (name: string): string | undefined =>
+        parts.slice(2).find((x) => x.toLowerCase().startsWith(`${name}=`))?.split('=')[1];
+      const maxUses = Number(opt('max'));
+      const minTotal = Number(opt('min'));
+      const exp = opt('exp');
+      if (exp && Number.isNaN(Date.parse(exp))) {
+        await ctx.reply('`exp=` needs a date like `2027-01-31`.', { parse_mode: 'Markdown' });
+        return;
+      }
+      const isPercent = amount.endsWith('%');
+      const value = Number(amount.replace('%', ''));
+      if (isPercent && (value <= 0 || value > 100)) {
+        await ctx.reply('A percentage must be between 1 and 100.');
+        return;
+      }
+      await saveCoupon(
+        {
+          code,
+          ...(isPercent ? { percent_off: value } : { amount_off: value }),
+          ...(Number.isFinite(maxUses) && maxUses > 0 ? { max_uses: maxUses } : {}),
+          ...(Number.isFinite(minTotal) && minTotal > 0 ? { min_total: minTotal } : {}),
+          ...(exp ? { expires_at: exp } : {}),
+          used: 0,
+          active: true,
+        },
+        ctx.from!.id,
+      );
+      ctx.session.adminFlow = undefined;
+      await ctx.reply(
+        `✅ Code \`${escapeMd(code)}\` created — ${isPercent ? `${value}% off` : `$${value} off`}.`,
+        { parse_mode: 'Markdown', reply_markup: rootMenu() },
+      );
+      return;
+    }
     if (flow.type === 'set_force_join_channel') {
       // One channel per line (commas and spaces also work): the user must be a
       // member of every channel listed here.

@@ -20,6 +20,112 @@ export async function ensureLoaded(): Promise<void> {
 }
 
 /**
+ * Discount codes a buyer types at checkout.
+ *
+ * Kept as `coupon.<CODE>` in settings rather than a table of its own,
+ * for the same reason as the other shop extras: the row is jsonb and
+ * already cached, so a launch code needs no migration. Redemptions are
+ * counted on the row itself, which is enough for codes measured in
+ * hundreds; a code with no limit never writes on redemption at all.
+ */
+export type Coupon = {
+  code: string;
+  /** Percent off the line total, 1-100. Mutually exclusive with amount_off. */
+  percent_off?: number;
+  /** Flat amount off the line total. */
+  amount_off?: number;
+  /** Minimum line total before the code applies. */
+  min_total?: number;
+  /** Total redemptions allowed across all buyers; omit for unlimited. */
+  max_uses?: number;
+  used?: number;
+  /** ISO date after which the code stops working; omit for no expiry. */
+  expires_at?: string;
+  /** Limit to these product ids; omit to allow any product. */
+  product_ids?: number[];
+  active?: boolean;
+};
+
+function couponKey(code: string): string {
+  return `coupon.${code.trim().toUpperCase()}`;
+}
+
+export function getCoupon(code: string): Coupon | null {
+  const raw = cache.get(couponKey(code));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const c = raw as Coupon;
+  if (typeof c.code !== 'string') return null;
+  return c;
+}
+
+export function listCoupons(): Coupon[] {
+  const out: Coupon[] = [];
+  for (const [key, value] of cache.entries()) {
+    if (!key.startsWith('coupon.')) continue;
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const c = value as Coupon;
+      if (typeof c.code === 'string') out.push(c);
+    }
+  }
+  return out.sort((a, b) => a.code.localeCompare(b.code));
+}
+
+export async function saveCoupon(c: Coupon, updated_by?: number): Promise<void> {
+  const row = { ...c, code: c.code.trim().toUpperCase() };
+  await setSetting(couponKey(row.code), row, updated_by);
+  cache.set(couponKey(row.code), row);
+}
+
+export async function deleteCoupon(code: string, updated_by?: number): Promise<void> {
+  await setSetting(couponKey(code), null, updated_by);
+  cache.set(couponKey(code), null);
+}
+
+export type CouponCheck =
+  | { ok: true; coupon: Coupon; discount: number }
+  | { ok: false; reason: string };
+
+/**
+ * Validate a code against one line and work out what it takes off.
+ * Every rejection names its own reason so the buyer is told why.
+ */
+export function checkCoupon(args: {
+  code: string;
+  productId: number;
+  lineTotal: number;
+}): CouponCheck {
+  const c = getCoupon(args.code);
+  if (!c || c.active === false) return { ok: false, reason: 'That code is not valid.' };
+  if (c.expires_at && Date.parse(c.expires_at) < Date.now()) {
+    return { ok: false, reason: 'That code has expired.' };
+  }
+  if (typeof c.max_uses === 'number' && (c.used ?? 0) >= c.max_uses) {
+    return { ok: false, reason: 'That code has been fully redeemed.' };
+  }
+  if (c.product_ids && c.product_ids.length > 0 && !c.product_ids.includes(args.productId)) {
+    return { ok: false, reason: 'That code does not apply to this product.' };
+  }
+  if (typeof c.min_total === 'number' && args.lineTotal < c.min_total) {
+    return { ok: false, reason: `That code needs a total of at least $${c.min_total}.` };
+  }
+  const raw =
+    typeof c.percent_off === 'number'
+      ? (args.lineTotal * c.percent_off) / 100
+      : (c.amount_off ?? 0);
+  // Never discount below zero, and never hand back more than the line.
+  const discount = Math.max(0, Math.min(args.lineTotal, +raw.toFixed(2)));
+  if (discount <= 0) return { ok: false, reason: 'That code takes nothing off this order.' };
+  return { ok: true, coupon: c, discount };
+}
+
+/** Count one redemption. A code with no cap keeps no counter. */
+export async function redeemCoupon(code: string): Promise<void> {
+  const c = getCoupon(code);
+  if (!c || typeof c.max_uses !== 'number') return;
+  await saveCoupon({ ...c, used: (c.used ?? 0) + 1 });
+}
+
+/**
  * Pictures a product shows on its page: a cover photo, and an optional
  * demo video behind a button.
  *

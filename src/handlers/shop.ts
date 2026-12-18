@@ -64,9 +64,11 @@ import { publicOrderId } from '../services/orderId.js';
 import { buildOrderDeliveredChunks } from '../services/orderRender.js';
 import { supplierCanFulfill, trySupplierAutoOrder } from '../services/supplierApi.js';
 import {
+  checkCoupon,
   getProductDeliveryFiles,
   getProductMedia,
   productHasDeliveryFiles,
+  redeemCoupon,
 } from '../services/settings.js';
 import * as adminLog from '../services/adminLog.js';
 import { logger } from '../logger.js';
@@ -833,6 +835,31 @@ async function finalizeOrderDelivery(args: {
   });
 }
 
+/**
+ * Fold any discount code in the session into a line total.
+ *
+ * Applied after the quantity promo, on what is left, so the two stack
+ * without ever taking the order below zero. Returns the untouched total
+ * when there is no code or the code no longer qualifies — a buyer who
+ * changed quantity since entering it should not be charged on a stale
+ * discount, nor blocked from buying.
+ */
+function applySessionCoupon(
+  ctx: AppCtx,
+  productId: number,
+  total: number,
+): { total: number; couponDiscount: number; code: string | null } {
+  const code = ctx.session.couponCode;
+  if (!code) return { total, couponDiscount: 0, code: null };
+  const check = checkCoupon({ code, productId, lineTotal: total });
+  if (!check.ok) return { total, couponDiscount: 0, code: null };
+  return {
+    total: +(total - check.discount).toFixed(2),
+    couponDiscount: check.discount,
+    code: check.coupon.code,
+  };
+}
+
 async function showProduct(ctx: AppCtx, productId: number) {
   const raw = await getProduct(productId);
   if (!raw) {
@@ -1043,6 +1070,20 @@ export function registerShop(bot: Composer<AppCtx>): void {
   // value is clamped to `[QTY_MIN, min(QTY_MAX, stock)]`; tapping
   // past either edge surfaces a small toast and leaves the qty as
   // it was so we never push a no-op `editMessageText`.
+  // Discount code entry. The code is held in the session and spent on the
+  // next purchase, so a buyer can enter it before choosing a quantity.
+  bot.callbackQuery(/^coupon:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    ctx.session.awaitingCouponFor = id;
+    await ctx.answerCallbackQuery();
+    await ctx.reply(
+      ctx.session.couponCode
+        ? `🎟 Code <b>${escapeHtmlLocal(ctx.session.couponCode)}</b> is already on this order.\n\nSend another code to replace it, or send <b>remove</b> to drop it.`
+        : '🎟 Send your discount code.',
+      { parse_mode: 'HTML' },
+    );
+  });
+
   // Demo video. Sent as its own message so the product page stays put.
   bot.callbackQuery(/^demo:(\d+)$/, async (ctx) => {
     const id = Number(ctx.match[1]);
@@ -1207,6 +1248,44 @@ export function registerShop(bot: Composer<AppCtx>): void {
   // the product page (matches the bot-owner spec). On failure: show
   // the premium-emoji invalid-quantity warning (auto-deleted after
   // a short delay so the chat stays tidy) and keep the keypad open.
+  // Discount code typed after tapping "Have a code?".
+  bot.on('message:text', async (ctx, next) => {
+    const productId = ctx.session.awaitingCouponFor;
+    if (productId === undefined) return next();
+    const text = ctx.message.text.trim();
+    if (text.startsWith('/')) {
+      ctx.session.awaitingCouponFor = undefined;
+      return next();
+    }
+    ctx.session.awaitingCouponFor = undefined;
+    if (/^(remove|clear|cancel)$/i.test(text)) {
+      ctx.session.couponCode = undefined;
+      await ctx.reply('🎟 Code removed.');
+      await sendProductPage(ctx, productId);
+      return;
+    }
+    const raw = await getProduct(productId);
+    if (!raw) return;
+    const p = await applyUserPriceToProduct(ctx.user.telegram_id, raw);
+    const qty = ctx.session.qty[productId] ?? QTY_MIN;
+    const check = checkCoupon({
+      code: text,
+      productId,
+      lineTotal: +(p.price * qty).toFixed(2),
+    });
+    if (!check.ok) {
+      ctx.session.couponCode = undefined;
+      await ctx.reply(`❌ ${check.reason}`);
+      return;
+    }
+    ctx.session.couponCode = check.coupon.code;
+    await ctx.reply(
+      `✅ Code <b>${escapeHtmlLocal(check.coupon.code)}</b> applied — <b>$${check.discount.toFixed(2)}</b> off.`,
+      { parse_mode: 'HTML' },
+    );
+    await sendProductPage(ctx, productId);
+  });
+
   bot.on('message:text', async (ctx, next) => {
     const flow = ctx.session.userFlow;
     if (!flow || flow.type !== 'qty_keypad') return next();
@@ -1738,7 +1817,10 @@ export function registerShop(bot: Composer<AppCtx>): void {
     const p = await applyUserPriceToProduct(ctx.user.telegram_id, raw);
     const qty = ctx.session.qty[id] ?? QTY_MIN;
     const promo = await resolvePromo(ctx.user.telegram_id, p.id, qty, p.price);
-    const { discount, total } = priceBreakdown(p.price, qty, promo);
+    const base = priceBreakdown(p.price, qty, promo);
+    const coupon = applySessionCoupon(ctx, p.id, base.total);
+    const discount = +(base.discount + coupon.couponDiscount).toFixed(2);
+    const total = coupon.total;
     const referral = await getReferralPaymentState(ctx, p, qty);
     const text = ctx.t('shop.pay.title', {
       name: p.name,
@@ -1773,7 +1855,10 @@ export function registerShop(bot: Composer<AppCtx>): void {
     const p = await applyUserPriceToProduct(ctx.user.telegram_id, raw);
     const qty = ctx.session.qty[id] ?? QTY_MIN;
     const promo = await resolvePromo(ctx.user.telegram_id, p.id, qty, p.price);
-    const { discount, total } = priceBreakdown(p.price, qty, promo);
+    const base2 = priceBreakdown(p.price, qty, promo);
+    const coupon = applySessionCoupon(ctx, p.id, base2.total);
+    const discount = +(base2.discount + coupon.couponDiscount).toFixed(2);
+    const total = coupon.total;
     if (ctx.user.balance < total) {
       await ctx.answerCallbackQuery({
         text: ctx.t('shop.buy.insufficient', { need: total, have: ctx.user.balance }),
@@ -1831,8 +1916,9 @@ export function registerShop(bot: Composer<AppCtx>): void {
     // qty since the user tapped Buy Now; we always recompute here.
     const promo = await resolvePromo(ctx.user.telegram_id, p.id, qty, p.price);
     const breakdown = priceBreakdown(p.price, qty, promo);
-    const total = breakdown.total;
-    const discount = breakdown.discount;
+    const coupon = applySessionCoupon(ctx, p.id, breakdown.total);
+    const total = coupon.total;
+    const discount = +(breakdown.discount + coupon.couponDiscount).toFixed(2);
     if (ctx.user.balance < total) {
       await ctx.answerCallbackQuery({
         text: ctx.t('shop.buy.insufficient', { need: total, have: ctx.user.balance }),
@@ -1890,6 +1976,14 @@ export function registerShop(bot: Composer<AppCtx>): void {
         `order:${order.id}`,
       );
       ctx.user.balance = newBalance;
+      // The code is spent once the charge went through, and cleared from
+      // the session so it cannot ride along on the buyer's next order.
+      if (coupon.code) {
+        await redeemCoupon(coupon.code).catch((err) =>
+          logger.warn({ err, code: coupon.code }, 'coupon redemption count failed'),
+        );
+        ctx.session.couponCode = undefined;
+      }
       const confirmationText = ctx.t('shop.buy.payment_verified', {
         total: total.toFixed(2),
       });

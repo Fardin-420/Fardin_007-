@@ -299,6 +299,7 @@ export function productKeyboard(
   if (getProductMedia(product.id).demo_file_id) {
     kb.text('▶️ Watch Demo', `demo:${product.id}`).row();
   }
+  kb.text('🎟 Have a code?', `coupon:${product.id}`).row();
   inlineBtn(kb, lang, 'back', 'shop:home');
   return kb;
 }

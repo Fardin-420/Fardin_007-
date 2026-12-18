@@ -294,6 +294,8 @@ export type AdminFlow =
   | { type: 'product_delivery_file'; productId: number; page: number }
   // Admin is uploading a product's cover image or demo video.
   | { type: 'product_media'; kind: 'cover' | 'demo'; productId: number; page: number }
+  // Admin is typing a new discount code on one line.
+  | { type: 'add_coupon' }
   | { type: 'adjust_balance'; step: 'amount'; data: { telegram_id: number } }
   | { type: 'referral_find_user'; step: 'query'; data: Record<string, never> }
   | { type: 'referral_adjust'; step: 'delta'; data: { telegram_id: number } }
@@ -908,6 +910,14 @@ export type SessionData = {
    * before accessing bot features.
    */
   forceJoinRequired?: boolean;
+  /**
+   * Discount code the buyer entered, applied to their next purchase and
+   * cleared once it is used so it cannot silently ride along on the one
+   * after it.
+   */
+  couponCode?: string;
+  /** Product whose page asked for a code; the next text message is that code. */
+  awaitingCouponFor?: number;
   /**
    * The `/start <payload>` text of the message that was blocked by the
    * force-join gate, so the deep link (a shared product, an invoice, a
