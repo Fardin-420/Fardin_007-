@@ -3199,6 +3199,11 @@ async function showDeliveryFiles(
   const files = getProductDeliveryFiles(productId);
   const kb = new InlineKeyboard();
   kb.text('📤 Upload File', `adm:prod:df:add:${productId}:${page}`).row();
+  // A digital product is only safe to sell once it can deliver, so the
+  // switch lives here rather than making the admin hunt for it.
+  if (files.length > 0 && !product.active) {
+    kb.text('✅ Activate product', `adm:prod:df:go:${productId}:${page}`).row();
+  }
   if (files.length > 0) {
     kb.text('🧹 Remove All Files', `adm:prod:df:clr:${productId}:${page}`).row();
   }
@@ -3217,6 +3222,12 @@ async function showDeliveryFiles(
           .join('\n'),
     '',
     'These are sent as documents right after payment, in this order.',
+    '',
+    product.active
+      ? '🟢 This product is live in the shop.'
+      : files.length > 0
+        ? '🔴 Not live yet — tap *Activate product* when the files look right.'
+        : '🔴 Not live. It cannot go live until it has at least one file.',
   ];
   const text = lines.join('\n');
   try {
@@ -3247,6 +3258,21 @@ adminBot.callbackQuery(/^adm:prod:df:add:(\d+):(\d+)$/, async (ctx) => {
     ].join('\n'),
     { parse_mode: 'Markdown' },
   );
+});
+
+adminBot.callbackQuery(/^adm:prod:df:go:(\d+):(\d+)$/, async (ctx) => {
+  const productId = Number(ctx.match[1]);
+  const files = getProductDeliveryFiles(productId);
+  if (files.length === 0) {
+    await ctx.answerCallbackQuery({
+      text: 'Attach at least one file first — otherwise a buyer pays and gets nothing.',
+      show_alert: true,
+    });
+    return;
+  }
+  await updateProduct(productId, { active: true });
+  await ctx.answerCallbackQuery({ text: '✅ Live in the shop.' });
+  await showProductEditor(ctx, productId, Number(ctx.match[2]));
 });
 
 adminBot.callbackQuery(/^adm:prod:df:clr:(\d+):(\d+)$/, async (ctx) => {
