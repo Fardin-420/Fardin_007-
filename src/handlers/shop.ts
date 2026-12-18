@@ -12,6 +12,8 @@ import { formatPriceWithCurrency } from '../../config/currencies.js';
 import {
   createOrder,
   decrementProductStock,
+  countAvailableProductItems,
+  getSupplierProductLinkByProduct,
   getProduct,
   getOrder,
   getUserShopGroupMode,
@@ -900,6 +902,31 @@ async function runShopSearch(ctx: AppCtx, termRaw: string): Promise<void> {
       }),
     },
   );
+}
+
+/**
+ * Can this product hand the buyer anything at all?
+ *
+ * Narrowly scoped on purpose. An unlimited-stock product with no delivery
+ * files, no item pool and no supplier behind it has nothing to give: it is
+ * a digital product whose files have not been attached yet, and charging
+ * for it would leave the buyer on the manual-delivery placeholder. Every
+ * other shape - a preorder, a manual delivery form, a finite stock pool
+ * that happens to be empty - keeps its existing behaviour, because those
+ * are fulfilled by hand on purpose.
+ */
+async function productCanDeliver(
+  p: NonNullable<Awaited<ReturnType<typeof getProduct>>>,
+  qty: number,
+): Promise<boolean> {
+  if (isPreorder(p, qty) || productHasDeliveryForm(p)) return true;
+  if (!p.unlimited_stock) return true;
+  if (productHasDeliveryFiles(p.id)) return true;
+  const [items, link] = await Promise.all([
+    countAvailableProductItems(p.id).catch(() => 0),
+    getSupplierProductLinkByProduct(p.id).catch(() => null),
+  ]);
+  return items >= qty || link !== null;
 }
 
 async function showProduct(ctx: AppCtx, productId: number) {
@@ -1802,6 +1829,14 @@ export function registerShop(bot: Composer<AppCtx>): void {
     // The buyer is charged below, before the supplier order is placed, so
     // refuse up front when the supplier plainly cannot fulfil it. Without
     // this the buyer pays and waits on a manual-delivery placeholder.
+    if (!(await productCanDeliver(p, qty))) {
+      logger.warn({ productId: p.id, qty }, 'purchase blocked: product has nothing to deliver');
+      await ctx.answerCallbackQuery({
+        text: ctx.t('shop.buy.supplier_unavailable'),
+        show_alert: true,
+      });
+      return;
+    }
     const fulfil = await supplierCanFulfill({ localProductId: p.id, qty });
     if (!fulfil.ok) {
       logger.warn(
@@ -2018,6 +2053,14 @@ export function registerShop(bot: Composer<AppCtx>): void {
     // The buyer is charged below, before the supplier order is placed, so
     // refuse up front when the supplier plainly cannot fulfil it. Without
     // this the buyer pays and waits on a manual-delivery placeholder.
+    if (!(await productCanDeliver(p, qty))) {
+      logger.warn({ productId: p.id, qty }, 'purchase blocked: product has nothing to deliver');
+      await ctx.answerCallbackQuery({
+        text: ctx.t('shop.buy.supplier_unavailable'),
+        show_alert: true,
+      });
+      return;
+    }
     const fulfil = await supplierCanFulfill({ localProductId: p.id, qty });
     if (!fulfil.ok) {
       logger.warn(
