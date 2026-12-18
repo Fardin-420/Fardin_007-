@@ -20,6 +20,41 @@ export async function ensureLoaded(): Promise<void> {
 }
 
 /**
+ * Buyers waiting for a sold-out product to come back.
+ *
+ * A buyer who reaches an empty product is the most motivated buyer there
+ * is, and until now the shop had nothing to offer them. The list is
+ * cleared as soon as it is notified, so nobody is told twice about one
+ * restock.
+ */
+function restockKey(productId: number): string {
+  return `restock.${productId}`;
+}
+
+export function getRestockWatchers(productId: number): number[] {
+  const raw = cache.get(restockKey(productId));
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+}
+
+export async function addRestockWatcher(
+  productId: number,
+  telegramId: number,
+): Promise<number> {
+  const current = getRestockWatchers(productId);
+  if (current.includes(telegramId)) return current.length;
+  const next = [...current, telegramId];
+  await setSetting(restockKey(productId), next);
+  cache.set(restockKey(productId), next);
+  return next.length;
+}
+
+export async function clearRestockWatchers(productId: number): Promise<void> {
+  await setSetting(restockKey(productId), []);
+  cache.set(restockKey(productId), []);
+}
+
+/**
  * Discount codes a buyer types at checkout.
  *
  * Kept as `coupon.<CODE>` in settings rather than a table of its own,

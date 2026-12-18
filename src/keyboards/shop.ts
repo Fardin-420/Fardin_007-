@@ -116,7 +116,10 @@ export function shopProductsKeyboard(
     const hasPremiumIcon = Boolean(p.emoji_id);
     const productEmoji = p.emoji === '🛒' ? '' : (p.emoji ?? '');
     const namePrefix = hasPremiumIcon ? '' : (productEmoji ? `${productEmoji} ` : '');
-    const label = `${namePrefix}${p.name} - ${formatPriceWithCurrency(p.price, currency)} (Stock: ${stockLabel})`.trim();
+    // A product added in the last few days carries a badge, so returning
+    // buyers can see what changed without reading the whole list.
+    const newBadge = isNewProduct(p) ? '🆕 ' : '';
+    const label = `${newBadge}${namePrefix}${p.name} - ${formatPriceWithCurrency(p.price, currency)} (Stock: ${stockLabel})`.trim();
     // Out-of-stock products still navigate to the product page so
     // the user sees details + a popup-armed Buy Now button.
     kb.text(label, `prod:${p.id}`);
@@ -196,9 +199,23 @@ export function shopProductsKeyboard(
     kb.text(indicator, 'noop:page');
     kb.row();
   }
+  kb.text('🔎 Search', 'shop:search').row();
   // Bottom row: full-width Back, like the old layout used to be.
   inlineBtn(kb, lang, 'back', 'main:open');
   return kb;
+}
+
+/**
+ * Days a product counts as new. Long enough that a buyer who checks the
+ * shop weekly still sees the badge, short enough that it means something.
+ */
+const NEW_PRODUCT_DAYS = 10;
+
+export function isNewProduct(p: { created_at?: string | null }): boolean {
+  if (!p.created_at) return false;
+  const added = Date.parse(p.created_at);
+  if (Number.isNaN(added)) return false;
+  return Date.now() - added < NEW_PRODUCT_DAYS * 24 * 60 * 60 * 1000;
 }
 
 export function productVariantKeyboard(
@@ -299,7 +316,11 @@ export function productKeyboard(
   if (getProductMedia(product.id).demo_file_id) {
     kb.text('▶️ Watch Demo', `demo:${product.id}`).row();
   }
-  kb.text('🎟 Have a code?', `coupon:${product.id}`).row();
+  kb.text('🎟 Have a code?', `coupon:${product.id}`);
+  // Only where there is nothing to buy: the one case where a buyer would
+  // otherwise just leave.
+  if (!inStock) kb.text('🔔 Notify me', `restock:${product.id}`);
+  kb.row();
   inlineBtn(kb, lang, 'back', 'shop:home');
   return kb;
 }

@@ -157,6 +157,7 @@ import {
   saveCoupon,
   deleteCoupon,
 } from '../../services/settings.js';
+import { notifyRestock } from '../../services/restock.js';
 import {
   FORMAT_ENTITY_TYPES,
   entitiesToHtml,
@@ -254,6 +255,12 @@ async function notifyPublicStockAdded(
     available: product.stock,
     unlimitedStock: product.unlimited_stock,
   });
+  // Every route that adds stock passes through here, so the buyers who
+  // asked to be told are notified from one place. A failed notice must
+  // never fail the restock itself.
+  await notifyRestock(ctx.api, productId).catch((err) =>
+    logger.warn({ err, productId }, 'restock notices failed'),
+  );
 }
 
 /**

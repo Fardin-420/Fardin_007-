@@ -916,6 +916,8 @@ export type SessionData = {
    * after it.
    */
   couponCode?: string;
+  /** Set while the shop is waiting for a search term. */
+  awaitingSearch?: boolean;
   /** Product whose page asked for a code; the next text message is that code. */
   awaitingCouponFor?: number;
   /**

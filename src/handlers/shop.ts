@@ -64,6 +64,7 @@ import { publicOrderId } from '../services/orderId.js';
 import { buildOrderDeliveredChunks } from '../services/orderRender.js';
 import { supplierCanFulfill, trySupplierAutoOrder } from '../services/supplierApi.js';
 import {
+  addRestockWatcher,
   checkCoupon,
   getProductDeliveryFiles,
   getProductMedia,
@@ -860,6 +861,47 @@ function applySessionCoupon(
   };
 }
 
+/**
+ * Find active products by name or category and show them as a normal
+ * product list, so every result behaves like any other product button.
+ */
+async function runShopSearch(ctx: AppCtx, termRaw: string): Promise<void> {
+  const term = termRaw.toLowerCase().slice(0, 64);
+  if (term.length < 2) {
+    await ctx.reply('Give me at least two letters to search for.');
+    return;
+  }
+  const [categories, { rows }] = await Promise.all([
+    listCategories(),
+    listActiveProducts(0, 10000),
+  ]);
+  const catName = new Map(categories.map((c) => [c.id, (c.name ?? '').toLowerCase()]));
+  const hits = rows.filter(
+    (p) =>
+      p.name.toLowerCase().includes(term) ||
+      (catName.get(p.category_id ?? -1) ?? '').includes(term),
+  );
+  if (hits.length === 0) {
+    await ctx.reply(
+      `No match for <b>${escapeHtmlLocal(termRaw)}</b>.\n\nTry a shorter word, or tap Shop to browse everything.`,
+      { parse_mode: 'HTML' },
+    );
+    return;
+  }
+  const priced = await applyUserPriceToProducts(ctx.user.telegram_id, hits);
+  const page = productVariantPage(priced, 0, 20);
+  await ctx.reply(
+    `🔎 <b>${priced.length}</b> result${priced.length > 1 ? 's' : ''} for <b>${escapeHtmlLocal(termRaw)}</b>`,
+    {
+      parse_mode: 'HTML',
+      reply_markup: productVariantKeyboard(ctx.lang, page.rows, ctx.user.currency ?? 'USDT', {
+        page: page.page,
+        totalPages: page.totalPages,
+      }),
+    },
+  );
+}
+
 async function showProduct(ctx: AppCtx, productId: number) {
   const raw = await getProduct(productId);
   if (!raw) {
@@ -1070,6 +1112,53 @@ export function registerShop(bot: Composer<AppCtx>): void {
   // value is clamped to `[QTY_MIN, min(QTY_MAX, stock)]`; tapping
   // past either edge surfaces a small toast and leaves the qty as
   // it was so we never push a no-op `editMessageText`.
+  // Restock subscription from an out-of-stock product page.
+  bot.callbackQuery(/^restock:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    const product = await getProduct(id);
+    if (!product) {
+      await ctx.answerCallbackQuery({ text: ctx.t('err.unknown_action') });
+      return;
+    }
+    if (product.unlimited_stock || product.stock > 0) {
+      await ctx.answerCallbackQuery({ text: 'This one is in stock right now.', show_alert: true });
+      return;
+    }
+    const count = await addRestockWatcher(id, ctx.user.telegram_id);
+    await ctx.answerCallbackQuery({
+      text: `🔔 You will be messaged the moment it is back.${count > 1 ? ` ${count} people are waiting.` : ''}`,
+      show_alert: true,
+    });
+  });
+
+  // ---- Search ----
+  // With a catalogue of any size, scrolling pages is the slowest way to
+  // reach a known product. The query matches the product name and its
+  // category, so "vpn" finds both a product and everything filed under it.
+  bot.callbackQuery('shop:search', async (ctx) => {
+    ctx.session.awaitingSearch = true;
+    await ctx.answerCallbackQuery();
+    await ctx.reply('🔎 Send what you are looking for — a product or a brand.');
+  });
+
+  bot.command('search', async (ctx) => {
+    const term = ctx.match?.trim();
+    if (!term) {
+      ctx.session.awaitingSearch = true;
+      await ctx.reply('🔎 Send what you are looking for — a product or a brand.');
+      return;
+    }
+    await runShopSearch(ctx, term);
+  });
+
+  bot.on('message:text', async (ctx, next) => {
+    if (!ctx.session.awaitingSearch) return next();
+    const text = ctx.message.text.trim();
+    ctx.session.awaitingSearch = false;
+    if (text.startsWith('/')) return next();
+    await runShopSearch(ctx, text);
+  });
+
   // Discount code entry. The code is held in the session and spent on the
   // next purchase, so a buyer can enter it before choosing a quantity.
   bot.callbackQuery(/^coupon:(\d+)$/, async (ctx) => {
