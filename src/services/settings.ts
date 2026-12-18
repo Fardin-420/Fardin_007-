@@ -20,6 +20,51 @@ export async function ensureLoaded(): Promise<void> {
 }
 
 /**
+ * Pictures a product shows on its page: a cover photo, and an optional
+ * demo video behind a button.
+ *
+ * Stored as `product.media.<productId>` for the same reason as the
+ * delivery files: the settings row is jsonb and already cached, so this
+ * needs no migration.
+ */
+export type ProductMedia = {
+  cover_file_id?: string;
+  demo_file_id?: string;
+  /** Telegram sends a soundless mp4 as an animation, which needs its own send call. */
+  demo_kind?: 'video' | 'animation';
+};
+
+function mediaKey(productId: number): string {
+  return `product.media.${productId}`;
+}
+
+export function getProductMedia(productId: number): ProductMedia {
+  const raw = cache.get(mediaKey(productId));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const m = raw as ProductMedia;
+  return {
+    cover_file_id: typeof m.cover_file_id === 'string' ? m.cover_file_id : undefined,
+    demo_file_id: typeof m.demo_file_id === 'string' ? m.demo_file_id : undefined,
+    demo_kind: m.demo_kind === 'animation' ? 'animation' : m.demo_kind === 'video' ? 'video' : undefined,
+  };
+}
+
+export async function setProductMedia(
+  productId: number,
+  patch: ProductMedia,
+  updated_by?: number,
+): Promise<ProductMedia> {
+  const next = { ...getProductMedia(productId), ...patch };
+  // An explicit undefined clears that slot rather than merging the old value.
+  for (const k of Object.keys(patch) as (keyof ProductMedia)[]) {
+    if (patch[k] === undefined) delete next[k];
+  }
+  await setSetting(mediaKey(productId), next, updated_by);
+  cache.set(mediaKey(productId), next);
+  return next;
+}
+
+/**
  * Files a product delivers automatically after payment.
  *
  * The shop could only deliver text payloads from `product_items`, so a

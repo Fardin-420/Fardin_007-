@@ -151,6 +151,8 @@ import {
   getProductDeliveryFiles,
   setProductDeliveryFiles,
   addProductDeliveryFile,
+  getProductMedia,
+  setProductMedia,
 } from '../../services/settings.js';
 import {
   FORMAT_ENTITY_TYPES,
@@ -3050,6 +3052,14 @@ async function showProductEditor(
   kb.text('⭐ Edit Warranty', `adm:prod:war:set:${p.id}:${page}`)
     .text('🧹 Clear Warranty', `adm:prod:war:clr:${p.id}:${page}`)
     .row();
+  const media = getProductMedia(p.id);
+  kb.text(
+    media.cover_file_id ? '🖼 Cover ✓' : '🖼 Set Cover',
+    `adm:prod:cover:${p.id}:${page}`,
+  ).text(
+    media.demo_file_id ? '▶️ Demo ✓' : '▶️ Set Demo',
+    `adm:prod:demo:${p.id}:${page}`,
+  ).row();
   const dfCount = getProductDeliveryFiles(p.id).length;
   kb.text(
     dfCount > 0 ? `📦 Delivery Files (${dfCount})` : '📦 Delivery Files',
@@ -3232,6 +3242,57 @@ adminBot.callbackQuery(/^adm:prod:df:clr:(\d+):(\d+)$/, async (ctx) => {
   await setProductDeliveryFiles(productId, [], ctx.from!.id);
   await ctx.answerCallbackQuery({ text: 'All delivery files removed.' });
   await showDeliveryFiles(ctx, productId, Number(ctx.match[2]));
+});
+
+
+// ---- Cover image / demo video ---------------------------------------
+// A cover turns the product page into a photo card; a demo sits behind a
+// "Watch Demo" button. Both are stored as Telegram file_ids, so showing
+// them costs no upload.
+adminBot.callbackQuery(/^adm:prod:(cover|demo):(\d+):(\d+)$/, async (ctx) => {
+  const kind = ctx.match[1] as 'cover' | 'demo';
+  const productId = Number(ctx.match[2]);
+  const page = Number(ctx.match[3]);
+  const existing = getProductMedia(productId);
+  const has = kind === 'cover' ? existing.cover_file_id : existing.demo_file_id;
+  ctx.session.adminFlow = { type: 'product_media', kind, productId, page };
+  await ctx.answerCallbackQuery();
+  const kb = new InlineKeyboard();
+  if (has) kb.text('🧹 Remove', `adm:prod:media:clr:${kind}:${productId}:${page}`).row();
+  kb.text('⬅️ Back to product', `adm:prod:edit:${productId}:${page}`);
+  await ctx.reply(
+    kind === 'cover'
+      ? [
+          '🖼 *Set the cover image*',
+          '',
+          'Send the picture now. A square image looks best — it shows at the top of the product page.',
+          has ? '\nThis product already has a cover; sending a new one replaces it.' : '',
+          '',
+          'Send /cancel to abort.',
+        ].join('\n')
+      : [
+          '▶️ *Set the demo video*',
+          '',
+          'Send the video now. Buyers reach it with a "Watch Demo" button on the product page.',
+          has ? '\nThis product already has a demo; sending a new one replaces it.' : '',
+          '',
+          'Send /cancel to abort.',
+        ].join('\n'),
+    { parse_mode: 'Markdown', reply_markup: kb },
+  );
+});
+
+adminBot.callbackQuery(/^adm:prod:media:clr:(cover|demo):(\d+):(\d+)$/, async (ctx) => {
+  const kind = ctx.match[1] as 'cover' | 'demo';
+  const productId = Number(ctx.match[2]);
+  await setProductMedia(
+    productId,
+    kind === 'cover' ? { cover_file_id: undefined } : { demo_file_id: undefined, demo_kind: undefined },
+    ctx.from!.id,
+  );
+  ctx.session.adminFlow = undefined;
+  await ctx.answerCallbackQuery({ text: `${kind === 'cover' ? 'Cover' : 'Demo'} removed.` });
+  await showProductEditor(ctx, productId, Number(ctx.match[3]));
 });
 
 const CATEGORY_CE_MARKER_RX = /\{\{ce:([^|}\n]+)\|([^}\n]+)\}\}/;
@@ -10978,6 +11039,28 @@ adminBot.on('message:document', async (ctx, next) => {
   if (!flow) return next();
   if (!ctx.from || !(await isAdmin(ctx.from.id))) return next();
   const doc = ctx.message.document;
+  if (flow.type === 'product_media') {
+    // A video sent as a document still carries a usable file_id.
+    const isVideoish = (doc.mime_type ?? '').toLowerCase().startsWith('video/');
+    if (flow.kind === 'demo' && isVideoish) {
+      await setProductMedia(
+        flow.productId,
+        { demo_file_id: doc.file_id, demo_kind: 'video' },
+        ctx.from.id,
+      );
+      ctx.session.adminFlow = undefined;
+      await ctx.reply('✅ Demo saved. A "Watch Demo" button now shows on the product page.');
+      await showProductEditor(ctx, flow.productId, flow.page);
+      return;
+    }
+    await ctx.reply(
+      flow.kind === 'cover'
+        ? '❌ Send the cover as a *photo*, not a file.'
+        : '❌ That is not a video. Send the demo as a video.',
+      { parse_mode: 'Markdown' },
+    );
+    return;
+  }
   if (flow.type === 'product_delivery_file') {
     // Telegram's file_id for this bot is permanent, so storing it is all
     // the delivery path needs: nothing is uploaded again at purchase time.
@@ -11130,6 +11213,24 @@ adminBot.on('message:document', async (ctx, next) => {
 });
 
 adminBot.on('message:photo', async (ctx, next) => {
+  {
+    const flow = ctx.session.adminFlow;
+    if (flow && flow.type === 'product_media' && ctx.from && (await isAdmin(ctx.from.id))) {
+      if (flow.kind !== 'cover') {
+        await ctx.reply('❌ Send a *video* for the demo, not a photo.', {
+          parse_mode: 'Markdown',
+        });
+        return;
+      }
+      // Largest rendition last; that is the one worth storing.
+      const photo = ctx.message.photo[ctx.message.photo.length - 1]!;
+      await setProductMedia(flow.productId, { cover_file_id: photo.file_id }, ctx.from.id);
+      ctx.session.adminFlow = undefined;
+      await ctx.reply('✅ Cover saved. It now shows at the top of the product page.');
+      await showProductEditor(ctx, flow.productId, flow.page);
+      return;
+    }
+  }
   const flow = ctx.session.adminFlow;
   if (!flow) return next();
   if (!ctx.from || !(await isAdmin(ctx.from.id))) return next();
@@ -11229,6 +11330,21 @@ adminBot.on('message:video', async (ctx, next) => {
   if (!flow) return next();
   if (!ctx.from || !(await isAdmin(ctx.from.id))) return next();
   const fileId = ctx.message.video.file_id;
+  if (flow.type === 'product_media') {
+    if (flow.kind !== 'demo') {
+      await ctx.reply('❌ Send the cover as a *photo*, not a video.', { parse_mode: 'Markdown' });
+      return;
+    }
+    await setProductMedia(
+      flow.productId,
+      { demo_file_id: fileId, demo_kind: 'video' },
+      ctx.from.id,
+    );
+    ctx.session.adminFlow = undefined;
+    await ctx.reply('✅ Demo saved. A "Watch Demo" button now shows on the product page.');
+    await showProductEditor(ctx, flow.productId, flow.page);
+    return;
+  }
   if (flow.type === 'edit_product_tutorial_file') {
     await updateProduct(flow.data.product_id, {
       tutorial_file_id: fileId,

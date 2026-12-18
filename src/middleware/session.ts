@@ -292,6 +292,8 @@ export type AdminFlow =
   | { type: 'set_force_join_channel'; step: 'value'; data: Record<string, never> }
   // Admin is uploading the documents a product delivers after payment.
   | { type: 'product_delivery_file'; productId: number; page: number }
+  // Admin is uploading a product's cover image or demo video.
+  | { type: 'product_media'; kind: 'cover' | 'demo'; productId: number; page: number }
   | { type: 'adjust_balance'; step: 'amount'; data: { telegram_id: number } }
   | { type: 'referral_find_user'; step: 'query'; data: Record<string, never> }
   | { type: 'referral_adjust'; step: 'delta'; data: { telegram_id: number } }

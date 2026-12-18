@@ -65,6 +65,7 @@ import { buildOrderDeliveredChunks } from '../services/orderRender.js';
 import { supplierCanFulfill, trySupplierAutoOrder } from '../services/supplierApi.js';
 import {
   getProductDeliveryFiles,
+  getProductMedia,
   productHasDeliveryFiles,
 } from '../services/settings.js';
 import * as adminLog from '../services/adminLog.js';
@@ -848,9 +849,34 @@ async function showProduct(ctx: AppCtx, productId: number) {
     promo?.discount ?? 0,
   );
   const shareUrl = buildProductShareUrl(p.id);
-  await ctx.editMessageText(renderMdHtml(productPageText(ctx, p, qty, promo, teaser)), {
+  const text = renderMdHtml(productPageText(ctx, p, qty, promo, teaser));
+  const kb = productKeyboard(ctx.lang, p, qty, shareUrl);
+  const media = getProductMedia(p.id);
+  if (media.cover_file_id) {
+    // Telegram cannot turn a text message into a photo message, so the
+    // card is replaced rather than edited. The caption limit is 1024, well
+    // under a full product body, so a long card is sent under the photo.
+    const CAPTION_LIMIT = 1024;
+    try {
+      await ctx.deleteMessage();
+    } catch (err) {
+      logger.debug({ err, productId: p.id }, 'product card delete before cover failed');
+    }
+    if (text.length <= CAPTION_LIMIT) {
+      await ctx.replyWithPhoto(media.cover_file_id, {
+        caption: text,
+        parse_mode: 'HTML',
+        reply_markup: kb,
+      });
+      return;
+    }
+    await ctx.replyWithPhoto(media.cover_file_id);
+    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: kb });
+    return;
+  }
+  await ctx.editMessageText(text, {
     parse_mode: 'HTML',
-    reply_markup: productKeyboard(ctx.lang, p, qty, shareUrl),
+    reply_markup: kb,
   });
 }
 
@@ -1017,6 +1043,29 @@ export function registerShop(bot: Composer<AppCtx>): void {
   // value is clamped to `[QTY_MIN, min(QTY_MAX, stock)]`; tapping
   // past either edge surfaces a small toast and leaves the qty as
   // it was so we never push a no-op `editMessageText`.
+  // Demo video. Sent as its own message so the product page stays put.
+  bot.callbackQuery(/^demo:(\d+)$/, async (ctx) => {
+    const id = Number(ctx.match[1]);
+    const media = getProductMedia(id);
+    if (!media.demo_file_id) {
+      await ctx.answerCallbackQuery({ text: 'No demo for this product yet.' });
+      return;
+    }
+    const product = await getProduct(id);
+    await ctx.answerCallbackQuery();
+    const caption = product ? `<b>${escapeHtmlLocal(product.name)}</b> — demo` : undefined;
+    try {
+      if (media.demo_kind === 'animation') {
+        await ctx.replyWithAnimation(media.demo_file_id, { caption, parse_mode: 'HTML' });
+      } else {
+        await ctx.replyWithVideo(media.demo_file_id, { caption, parse_mode: 'HTML' });
+      }
+    } catch (err) {
+      logger.warn({ err, productId: id }, 'demo send failed');
+      await ctx.reply('Could not load the demo right now. Please try again.');
+    }
+  });
+
   bot.callbackQuery(/^qty:(\d+):(inc|dec)$/, async (ctx) => {
     const id = Number(ctx.match[1]);
     const direction = ctx.match[2];

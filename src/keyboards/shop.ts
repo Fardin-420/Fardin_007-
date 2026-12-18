@@ -1,4 +1,5 @@
 import { InlineKeyboard } from 'grammy';
+import { getProductMedia } from '../services/settings.js';
 import { formatPriceWithCurrency } from '../../config/currencies.js';
 import { EMOJI, PRODUCTS_PER_PAGE, colorModeToStyle, type Lang } from '../../config/index.js';
 import { inlineBtn, inlineCopyText } from './helpers.js';
@@ -293,6 +294,11 @@ export function productKeyboard(
   inlineCopyText(kb, lang, 'share_product', shareUrl);
   inlineBtn(kb, lang, 'view_note', `note:${product.id}`);
   kb.row();
+  // Shown only where a demo exists: a buyer who watches one is far more
+  // likely to buy, and keeping it behind a tap leaves the page light.
+  if (getProductMedia(product.id).demo_file_id) {
+    kb.text('▶️ Watch Demo', `demo:${product.id}`).row();
+  }
   inlineBtn(kb, lang, 'back', 'shop:home');
   return kb;
 }
