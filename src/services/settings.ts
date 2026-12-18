@@ -20,6 +20,54 @@ export async function ensureLoaded(): Promise<void> {
 }
 
 /**
+ * A launch price that reverts on its own.
+ *
+ * A launch that has to be switched back by hand is a launch that gets
+ * forgotten, and a shop that still advertises "ends Dec 25" in January
+ * looks careless. The product carries its launch price as its real price
+ * and this records what to go back to and when.
+ */
+export type LaunchPromo = {
+  regular_price: number;
+  /** ISO timestamp; once past, the regular price is restored. */
+  ends_at: string;
+};
+
+function launchKey(productId: number): string {
+  return `product.launch.${productId}`;
+}
+
+export function getLaunchPromo(productId: number): LaunchPromo | null {
+  const raw = cache.get(launchKey(productId));
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const l = raw as LaunchPromo;
+  if (typeof l.regular_price !== 'number' || typeof l.ends_at !== 'string') return null;
+  if (Number.isNaN(Date.parse(l.ends_at))) return null;
+  return l;
+}
+
+export function listLaunchPromos(): Array<{ productId: number; promo: LaunchPromo }> {
+  const out: Array<{ productId: number; promo: LaunchPromo }> = [];
+  for (const [key] of cache.entries()) {
+    if (!key.startsWith('product.launch.')) continue;
+    const productId = Number(key.slice('product.launch.'.length));
+    if (!Number.isFinite(productId)) continue;
+    const promo = getLaunchPromo(productId);
+    if (promo) out.push({ productId, promo });
+  }
+  return out;
+}
+
+export async function setLaunchPromo(
+  productId: number,
+  promo: LaunchPromo | null,
+  updated_by?: number,
+): Promise<void> {
+  await setSetting(launchKey(productId), promo, updated_by);
+  cache.set(launchKey(productId), promo);
+}
+
+/**
  * Buyers waiting for a sold-out product to come back.
  *
  * A buyer who reaches an empty product is the most motivated buyer there

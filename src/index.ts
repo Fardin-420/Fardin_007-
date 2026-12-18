@@ -11,12 +11,14 @@ import {
 import { handleCryptoPayWebhook } from './services/cryptoPayWebhookHttp.js';
 import { handleZiniPayWebhook } from './services/zinipayWebhookHttp.js';
 import { startSupplierStockSyncLoop } from './services/supplierAutoSync.js';
+import { startLaunchPriceSweep } from './services/launchPrices.js';
 import { startCryptoPayReconciliationLoop } from './services/cryptoPayReconcile.js';
 
 async function main() {
   const bot = await buildBot();
   logMailerStatus();
   startSupplierStockSyncLoop(bot.api);
+  startLaunchPriceSweep(bot.api);
   startCryptoPayReconciliationLoop(bot.api);
 
   const startHttpServer = (telegramHandler?: http.RequestListener) => {
