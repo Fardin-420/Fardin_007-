@@ -116,10 +116,7 @@ export function shopProductsKeyboard(
     const hasPremiumIcon = Boolean(p.emoji_id);
     const productEmoji = p.emoji === '🛒' ? '' : (p.emoji ?? '');
     const namePrefix = hasPremiumIcon ? '' : (productEmoji ? `${productEmoji} ` : '');
-    // A product added in the last few days carries a badge, so returning
-    // buyers can see what changed without reading the whole list.
-    const newBadge = isNewProduct(p) ? '🆕 ' : '';
-    const label = `${newBadge}${namePrefix}${p.name} - ${formatPriceWithCurrency(p.price, currency)} (Stock: ${stockLabel})`.trim();
+    const label = `${namePrefix}${p.name} - ${formatPriceWithCurrency(p.price, currency)} (Stock: ${stockLabel})`.trim();
     // Out-of-stock products still navigate to the product page so
     // the user sees details + a popup-armed Buy Now button.
     kb.text(label, `prod:${p.id}`);
@@ -205,18 +202,6 @@ export function shopProductsKeyboard(
   return kb;
 }
 
-/**
- * Days a product counts as new. Long enough that a buyer who checks the
- * shop weekly still sees the badge, short enough that it means something.
- */
-const NEW_PRODUCT_DAYS = 10;
-
-export function isNewProduct(p: { created_at?: string | null }): boolean {
-  if (!p.created_at) return false;
-  const added = Date.parse(p.created_at);
-  if (Number.isNaN(added)) return false;
-  return Date.now() - added < NEW_PRODUCT_DAYS * 24 * 60 * 60 * 1000;
-}
 
 export function productVariantKeyboard(
   lang: Lang,
