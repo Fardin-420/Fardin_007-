@@ -63,6 +63,10 @@ import { env } from '../env.js';
 import { publicOrderId } from '../services/orderId.js';
 import { buildOrderDeliveredChunks } from '../services/orderRender.js';
 import { supplierCanFulfill, trySupplierAutoOrder } from '../services/supplierApi.js';
+import {
+  getProductDeliveryFiles,
+  productHasDeliveryFiles,
+} from '../services/settings.js';
 import * as adminLog from '../services/adminLog.js';
 import { logger } from '../logger.js';
 import { sendInvoiceEmail } from '../services/mailer.js';
@@ -515,7 +519,7 @@ async function finalizeOrderDelivery(args: {
   // pool. When the pool is empty (or short), fall back to a
   // "manual delivery" placeholder; the admin gets pinged via
   // logOrderCreated either way.
-  const supplierOrder = preorder || manualForm
+  const supplierOrder = preorder || manualForm || productHasDeliveryFiles(p.id)
     ? null
     : await trySupplierAutoOrder({
         localProductId: p.id,
@@ -543,11 +547,20 @@ async function finalizeOrderDelivery(args: {
             lowBalance: failure.lowBalance,
           }).catch((err) => logger.warn({ err }, 'supplier failure admin log failed')),
       });
+  // A digital download is fulfilled by its attached files, not by the
+  // text item pool: without this it would claim nothing and land on the
+  // manual-delivery placeholder even though the files are ready to send.
+  const deliveryFiles = preorder || manualForm ? [] : getProductDeliveryFiles(p.id);
   const claimed = preorder || manualForm
     ? []
-    : supplierOrder
-      ? supplierOrder.items
-      : await claimProductItems(p.id, qty, order.id);
+    : deliveryFiles.length > 0
+      ? [
+          `${deliveryFiles.length} file${deliveryFiles.length > 1 ? 's' : ''} sent below: ` +
+            deliveryFiles.map((f) => f.file_name).join(', '),
+        ]
+      : supplierOrder
+        ? supplierOrder.items
+        : await claimProductItems(p.id, qty, order.id);
   // Items are rendered as Telegram blockquote pills (one `> line`
   // per claimed link / account) — same style as the View Note
   // "luli" / "Hey" pills the bot owner pointed to.
@@ -663,6 +676,48 @@ async function finalizeOrderDelivery(args: {
   // the buyer can submit their details directly. Vendor DM +
   // success / edit / admin-help buttons all live in the
   // `postPurchaseDelivery` service.
+  // ---- Step 2b: the downloads themselves --------------------
+  // Sent as Telegram documents straight after the delivered card, by
+  // file_id, so nothing is uploaded at purchase time. A failure here must
+  // not lose the buyer's order, so each file is reported to the admin and
+  // the buyer is told to contact support rather than left guessing.
+  if (deliveryFiles.length > 0) {
+    const failures: string[] = [];
+    for (const file of deliveryFiles) {
+      try {
+        await ctx.replyWithDocument(file.file_id, {
+          caption: `<b>${escapeHtmlLocal(file.file_name)}</b>`,
+          parse_mode: 'HTML',
+        });
+      } catch (err) {
+        failures.push(file.file_name);
+        logger.error(
+          { err, orderId: order.id, productId: p.id, fileName: file.file_name },
+          'order delivery - sending product file failed',
+        );
+      }
+    }
+    if (failures.length > 0) {
+      await ctx
+        .reply(ctx.t('shop.buy.file_delivery_failed'))
+        .catch((err) => logger.warn({ err }, 'file-failure notice to buyer failed'));
+      await adminLog
+        .logBalanceChange(ctx.api, {
+          user: {
+            telegram_id: ctx.user.telegram_id,
+            username: ctx.from?.username ?? null,
+            first_name: ctx.from?.first_name ?? null,
+          },
+          delta: 0,
+          balanceAfter,
+          by: 'order' as const,
+          reason:
+            `FILE DELIVERY FAILED - order ${publicId}, ${p.name}. ` +
+            `Could not send: ${failures.join(', ')}. Send these by hand.`,
+        })
+        .catch((err) => logger.warn({ err }, 'file-failure admin log failed'));
+    }
+  }
   try {
     await maybeStartDeliveryFormForCtx({
       ctx,

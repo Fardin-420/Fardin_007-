@@ -360,6 +360,8 @@ export const en: Record<string, string> = {
     'Coming soon — admin will deliver your items manually within 12h.',
   'shop.buy.preorder_pending':
     'Preorder pending — automatically deliver will be done after restock.',
+  'shop.buy.file_delivery_failed':
+    'Some of your files could not be sent. Please contact support and we will send them right away.',
   'shop.buy.supplier_unavailable':
     'This item is temporarily unavailable. Please try again later or contact support.',
   'shop.buy.insufficient':

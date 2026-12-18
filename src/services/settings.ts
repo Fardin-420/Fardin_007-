@@ -19,6 +19,76 @@ export async function ensureLoaded(): Promise<void> {
   if (!loaded) await refreshSettings();
 }
 
+/**
+ * Files a product delivers automatically after payment.
+ *
+ * The shop could only deliver text payloads from `product_items`, so a
+ * digital download (a zip, a .skill) had no way to be fulfilled and the
+ * order fell through to the manual-delivery placeholder. Each entry is a
+ * Telegram file_id captured once when the admin uploads the file to the
+ * bot, so delivery re-sends it without uploading anything and is instant.
+ *
+ * Stored as `product.delivery_files.<productId>` rather than in a table of
+ * its own: the settings row is jsonb, already cached at boot, and a handful
+ * of products needs no migration.
+ */
+export type ProductDeliveryFile = {
+  file_id: string;
+  /** Stable across re-uploads; used to avoid attaching the same file twice. */
+  file_uid?: string;
+  file_name: string;
+  file_size?: number;
+};
+
+function deliveryFilesKey(productId: number): string {
+  return `product.delivery_files.${productId}`;
+}
+
+export function getProductDeliveryFiles(productId: number): ProductDeliveryFile[] {
+  const raw = cache.get(deliveryFilesKey(productId));
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (f): f is ProductDeliveryFile =>
+      typeof f === 'object' &&
+      f !== null &&
+      typeof (f as ProductDeliveryFile).file_id === 'string' &&
+      typeof (f as ProductDeliveryFile).file_name === 'string',
+  );
+}
+
+export function productHasDeliveryFiles(productId: number): boolean {
+  return getProductDeliveryFiles(productId).length > 0;
+}
+
+export async function setProductDeliveryFiles(
+  productId: number,
+  files: ProductDeliveryFile[],
+  updated_by?: number,
+): Promise<void> {
+  const key = deliveryFilesKey(productId);
+  if (files.length === 0) {
+    await setSetting(key, [], updated_by);
+    cache.set(key, []);
+    return;
+  }
+  await setSetting(key, files, updated_by);
+  cache.set(key, files);
+}
+
+/** Append one file, replacing any earlier upload of the same file. */
+export async function addProductDeliveryFile(
+  productId: number,
+  file: ProductDeliveryFile,
+  updated_by?: number,
+): Promise<ProductDeliveryFile[]> {
+  const current = getProductDeliveryFiles(productId).filter((f) =>
+    file.file_uid ? f.file_uid !== file.file_uid : f.file_name !== file.file_name,
+  );
+  const next = [...current, file];
+  await setProductDeliveryFiles(productId, next, updated_by);
+  return next;
+}
+
 /** Override a text by i18n key â€” `text.<key>` in settings table. */
 export function getTextOverride(key: string): string | undefined {
   const v = cache.get(`text.${key}`);

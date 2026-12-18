@@ -148,6 +148,9 @@ import {
   getProductColor,
   setProductColor,
   clearProductColor,
+  getProductDeliveryFiles,
+  setProductDeliveryFiles,
+  addProductDeliveryFile,
 } from '../../services/settings.js';
 import {
   FORMAT_ENTITY_TYPES,
@@ -3047,6 +3050,11 @@ async function showProductEditor(
   kb.text('⭐ Edit Warranty', `adm:prod:war:set:${p.id}:${page}`)
     .text('🧹 Clear Warranty', `adm:prod:war:clr:${p.id}:${page}`)
     .row();
+  const dfCount = getProductDeliveryFiles(p.id).length;
+  kb.text(
+    dfCount > 0 ? `📦 Delivery Files (${dfCount})` : '📦 Delivery Files',
+    `adm:prod:df:${p.id}:${page}`,
+  ).row();
   kb.text('📘 Tutorial Text', `adm:prod:tut:settxt:${p.id}:${page}`)
     .text('🎞 Tutorial File', `adm:prod:tut:setfile:${p.id}:${page}`)
     .row();
@@ -3149,6 +3157,81 @@ async function showProductEditor(
 adminBot.callbackQuery(/^adm:prod:edit:(\d+):(\d+)$/, async (ctx) => {
   await ctx.answerCallbackQuery();
   await showProductEditor(ctx, Number(ctx.match[1]), Number(ctx.match[2]));
+});
+
+
+// ---- Delivery Files -------------------------------------------------
+// Files the product sends automatically after payment. The admin uploads
+// each one here; Telegram hands back a file_id that is stored and re-sent
+// on every purchase, so nothing is uploaded again at delivery time.
+async function showDeliveryFiles(
+  ctx: AppCtx,
+  productId: number,
+  page: number,
+): Promise<void> {
+  const product = await getProduct(productId);
+  if (!product) {
+    await ctx.answerCallbackQuery({ text: 'Product not found.', show_alert: true });
+    return;
+  }
+  const files = getProductDeliveryFiles(productId);
+  const kb = new InlineKeyboard();
+  kb.text('📤 Upload File', `adm:prod:df:add:${productId}:${page}`).row();
+  if (files.length > 0) {
+    kb.text('🧹 Remove All Files', `adm:prod:df:clr:${productId}:${page}`).row();
+  }
+  kb.text('⬅️ Back to product', `adm:prod:edit:${productId}:${page}`);
+  const lines = [
+    `📦 *Delivery Files — ${escapeMd(product.name)}*`,
+    '',
+    files.length === 0
+      ? '_No files yet. The buyer gets no download until you upload at least one._'
+      : files
+          .map(
+            (f, i) =>
+              `${i + 1}. \`${escapeMd(f.file_name)}\`` +
+              (f.file_size ? ` — ${Math.round(f.file_size / 1024)} KB` : ''),
+          )
+          .join('\n'),
+    '',
+    'These are sent as documents right after payment, in this order.',
+  ];
+  const text = lines.join('\n');
+  try {
+    await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb });
+  } catch {
+    await ctx.reply(text, { parse_mode: 'Markdown', reply_markup: kb });
+  }
+}
+
+adminBot.callbackQuery(/^adm:prod:df:(\d+):(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await showDeliveryFiles(ctx, Number(ctx.match[1]), Number(ctx.match[2]));
+});
+
+adminBot.callbackQuery(/^adm:prod:df:add:(\d+):(\d+)$/, async (ctx) => {
+  const productId = Number(ctx.match[1]);
+  const page = Number(ctx.match[2]);
+  ctx.session.adminFlow = { type: 'product_delivery_file', productId, page };
+  await ctx.answerCallbackQuery();
+  await ctx.reply(
+    [
+      '📤 *Upload a delivery file*',
+      '',
+      'Send the file as a **document** (not compressed, not as a photo).',
+      'Send them one after another to attach several — each is added to the list.',
+      '',
+      'Send /cancel when you are done.',
+    ].join('\n'),
+    { parse_mode: 'Markdown' },
+  );
+});
+
+adminBot.callbackQuery(/^adm:prod:df:clr:(\d+):(\d+)$/, async (ctx) => {
+  const productId = Number(ctx.match[1]);
+  await setProductDeliveryFiles(productId, [], ctx.from!.id);
+  await ctx.answerCallbackQuery({ text: 'All delivery files removed.' });
+  await showDeliveryFiles(ctx, productId, Number(ctx.match[2]));
 });
 
 const CATEGORY_CE_MARKER_RX = /\{\{ce:([^|}\n]+)\|([^}\n]+)\}\}/;
@@ -10895,6 +10978,30 @@ adminBot.on('message:document', async (ctx, next) => {
   if (!flow) return next();
   if (!ctx.from || !(await isAdmin(ctx.from.id))) return next();
   const doc = ctx.message.document;
+  if (flow.type === 'product_delivery_file') {
+    // Telegram's file_id for this bot is permanent, so storing it is all
+    // the delivery path needs: nothing is uploaded again at purchase time.
+    const files = await addProductDeliveryFile(
+      flow.productId,
+      {
+        file_id: doc.file_id,
+        file_uid: doc.file_unique_id,
+        file_name: doc.file_name ?? 'download',
+        file_size: doc.file_size,
+      },
+      ctx.from.id,
+    );
+    await ctx.reply(
+      [
+        `✅ Attached \`${escapeMd(doc.file_name ?? 'download')}\``,
+        `This product now delivers ${files.length} file${files.length > 1 ? 's' : ''}.`,
+        '',
+        'Send another file, or /cancel when you are done.',
+      ].join('\n'),
+      { parse_mode: 'Markdown' },
+    );
+    return;
+  }
   if (flow.type === 'edit_product_tutorial_file') {
     await updateProduct(flow.data.product_id, {
       tutorial_file_id: doc.file_id,

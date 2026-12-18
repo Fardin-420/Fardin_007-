@@ -193,6 +193,8 @@ export const ar: Record<string, string> = {
   ].join('\n'),
   'shop.buy.success':
     '✅ تمت عملية الشراء!\n\nالمنتج: *{name}*\nالكمية: *{qty}*\nالإجمالي: *{total}*\n\nالتسليم:\n```\n{delivery}\n```',
+  'shop.buy.file_delivery_failed':
+    'Some of your files could not be sent. Please contact support and we will send them right away.',
   'shop.buy.supplier_unavailable':
     'This item is temporarily unavailable. Please try again later or contact support.',
   'shop.buy.insufficient': '❌ رصيد غير كافٍ. تحتاج *{need}* ولديك *{have}* فقط. يرجى الشحن أولاً.',

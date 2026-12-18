@@ -195,6 +195,8 @@ export const vi: Record<string, string> = {
   ].join('\n'),
   'shop.buy.success':
     '✅ Mua thành công!\n\nSản phẩm: *{name}*\nSố lượng: *{qty}*\nTổng: *{total}*\n\nGiao hàng:\n```\n{delivery}\n```',
+  'shop.buy.file_delivery_failed':
+    'Some of your files could not be sent. Please contact support and we will send them right away.',
   'shop.buy.supplier_unavailable':
     'This item is temporarily unavailable. Please try again later or contact support.',
   'shop.buy.insufficient':
