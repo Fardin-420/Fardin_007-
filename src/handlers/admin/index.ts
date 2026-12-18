@@ -3270,7 +3270,7 @@ adminBot.callbackQuery(/^adm:prod:df:go:(\d+):(\d+)$/, async (ctx) => {
     });
     return;
   }
-  await updateProduct(productId, { active: true });
+  await setProductActive(productId, true);
   await ctx.answerCallbackQuery({ text: '✅ Live in the shop.' });
   await showProductEditor(ctx, productId, Number(ctx.match[2]));
 });
